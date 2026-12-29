@@ -1,0 +1,93 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1b2a"><title>VigoBus</title>
+<link rel="manifest" href="manifest.json">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#0d1b2a;--mute:#5d6b7c;--soft:#eef2f5;--acc:#0d9488}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d1b2a;--ink:#f4f8fb;--mute:#9fb0c3;--soft:#172a3f;--acc:#2dd4bf}.leaflet-tile{filter:invert(1) hue-rotate(180deg) brightness(.9)}}
+*{box-sizing:border-box;margin:0}html,body{height:100%}
+body{display:flex;flex-direction:column;font:16px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+#map{height:42%;flex:none}
+#v{flex:1;overflow:auto;padding:14px 16px}
+nav{display:flex;border-top:1px solid var(--soft);padding-bottom:env(safe-area-inset-bottom)}
+button,input{font:inherit;color:inherit;border:0;background:none}
+nav button{flex:1;padding:15px;color:var(--mute);font-weight:600}nav .on{color:var(--acc)}
+input{width:100%;background:var(--soft);padding:13px;border-radius:12px}
+.row{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:13px 0;border-bottom:1px solid var(--soft)}
+.row span{flex:1}small{display:block;color:var(--mute)}
+.l{flex:none;min-width:46px;padding:5px 7px;border-radius:8px;font-weight:800;text-align:center}
+.min{font-size:23px;color:var(--acc);white-space:nowrap}
+.act{color:var(--acc);font-weight:600;padding:9px 14px 9px 0}
+h1{font-size:21px;margin:4px 0}p{color:var(--mute);padding:10px 0}a{color:var(--acc)}
+</style></head><body>
+<div id="map"></div><main id="v"></main>
+<nav><button data-t="p">Paradas</button><button data-t="l">Líneas</button><button data-t="f">Favoritas</button></nav>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="datos.js"></script>
+<script>
+const P=DATOS.p,L_=DATOS.l,$=id=>document.getElementById(id);
+let tab='p',stop=null,line=null,dir=0,q='',yo=null,favs=[],live='';
+try{favs=JSON.parse(localStorage.vbf||'[]')}catch(e){}
+const map=L.map('map',{preferCanvas:true}).setView([42.232,-8.723],14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap · Datos: Concello de Vigo'}).addTo(map);
+const layer=L.layerGroup().addTo(map);
+const esc=t=>String(t).replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const norm=t=>t.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const dist=i=>Math.round(map.distance(yo,[P[i][2],P[i][3]]));
+const lines=i=>L_.filter(l=>l.v.some(v=>v.s.includes(i)));
+const badge=l=>`<b class="l" style="background:${l.c};color:${l.f}">${esc(l.n)}</b>`;
+const row=i=>`<button class="row" data-s="${i}"><span>${esc(P[i][1])}<small>Parada ${P[i][0]}. Líneas: ${lines(i).map(l=>esc(l.n)).join(', ')}${yo?`. A ${dist(i)} m`:''}</small></span></button>`;
+function results(){
+ let a=P.map((_,i)=>i).filter(i=>norm(P[i][1]+' '+P[i][0]).includes(norm(q)));
+ if(yo)a.sort((x,y)=>dist(x)-dist(y));
+ return a.slice(0,40).map(row).join('')||'<p>No hay paradas con ese nombre.</p>';
+}
+function dots(){
+ layer.clearLayers();
+ let ids=[];
+ if(line){const v=line.v[dir];L.polyline(v.g,{color:line.c,weight:6}).addTo(layer);ids=v.s}
+ else if(map.getZoom()>=15){const b=map.getBounds();ids=P.map((_,i)=>i).filter(i=>b.contains([P[i][2],P[i][3]]))}
+ if(stop!==null&&!ids.includes(stop))ids=[...ids,stop];
+ ids.forEach(i=>L.circleMarker([P[i][2],P[i][3]],{radius:i===stop?11:7,color:'#0d9488',weight:3,fillColor:i===stop?'#0d9488':'#fff',fillOpacity:1}).on('click',()=>{openStop(i)}).addTo(layer));
+ if(yo)L.circleMarker(yo,{radius:8,color:'#fff',fillColor:'#2563eb',fillOpacity:1}).addTo(layer);
+}
+function openStop(i){stop=i;live='<p>Consultando los próximos buses…</p>';map.setView([P[i][2],P[i][3]],17);render();load()}
+async function load(){
+ const i=stop;if(i===null)return;let h;
+ try{
+  const r=await fetch(`https://datos.vigo.org/vci_api_app/api2.jsp?id=${P[i][0]}&ttl=5&tipo=TRANSPORTE-ESTIMACION-PARADA`,{signal:AbortSignal.timeout(10000)});
+  const d=JSON.parse(new TextDecoder('iso-8859-1').decode(await r.arrayBuffer()));
+  h=d.estimaciones.sort((a,b)=>a.minutos-b.minutos).map(e=>{const l=L_.find(l=>l.n===e.linea)||{n:e.linea,c:'#0d1b2a',f:'#fff'};return`<div class="row">${badge(l)}<span>${esc(e.ruta)}</span><b class="min">${+e.minutos} min</b></div>`}).join('')||'<p>Ahora mismo no hay buses anunciados en esta parada.</p>';
+ }catch(e){h='<p>No se pudieron cargar los tiempos. Comprueba tu conexión; se volverá a intentar en 30 segundos.</p>'}
+ if(stop===i){live=h;render()}
+}
+function render(){
+ let h;
+ if(stop!==null)h=`<button class="act" data-back>Volver</button><button class="act" data-fav>${favs.includes(P[stop][0])?'★ Guardada':'☆ Guardar'}</button><h1>${esc(P[stop][1])}</h1><small>Parada ${P[stop][0]}</small>${live}`;
+ else if(line){const v=line.v[dir];h=`<button class="act" data-back>Volver</button>${line.v.length>1?'<button class="act" data-dir>Cambiar sentido</button>':''}<h1>${badge(line)} ${esc(line.t)}</h1><small>Hacia ${esc(v.d)}</small>${v.s.map(row).join('')}`}
+ else if(tab==='p')h=`<input id="q" placeholder="Nombre o número de parada" value="${esc(q)}"><button class="act" data-near>Cerca de mí</button><div id="res">${results()}</div>`;
+ else if(tab==='l')h='<h1>Líneas</h1>'+L_.map((l,k)=>`<button class="row" data-l="${k}">${badge(l)}<span>${esc(l.t)}</span></button>`).join('');
+ else h='<h1>Favoritas</h1>'+(P.map((_,i)=>i).filter(i=>favs.includes(P[i][0])).map(row).join('')||'<p>Abre una parada y toca «Guardar».</p>');
+ $('v').innerHTML=h;
+ document.querySelectorAll('nav button').forEach(b=>b.className=b.dataset.t===tab?'on':'');
+ dots();
+}
+function fit(){if(line)map.fitBounds(line.v[dir].g,{padding:[20,20]})}
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-s],[data-l],[data-t],[data-back],[data-fav],[data-near],[data-dir]');if(!b)return;
+ const d=b.dataset;
+ if(d.s)return openStop(+d.s);
+ if(d.l){line=L_[d.l];dir=0;fit()}
+ else if(d.t){tab=d.t;stop=line=null}
+ else if('back'in d){if(stop!==null){stop=null;fit()}else line=null}
+ else if('dir'in d){dir=1-dir;fit()}
+ else if('fav'in d){const c=P[stop][0];favs=favs.includes(c)?favs.filter(x=>x!==c):[...favs,c];try{localStorage.vbf=JSON.stringify(favs)}catch(e){}}
+ else{navigator.geolocation.getCurrentPosition(p=>{yo=[p.coords.latitude,p.coords.longitude];map.setView(yo,16);render()},()=>alert('No se pudo saber dónde estás. Revisa el permiso de ubicación.'));return}
+ render();
+});
+document.addEventListener('input',e=>{if(e.target.id==='q'){q=e.target.value;$('res').innerHTML=results()}});
+map.on('moveend',dots);
+setInterval(load,30000);
+render();
+</script></body></html>
